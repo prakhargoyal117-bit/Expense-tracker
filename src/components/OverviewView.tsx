@@ -3,7 +3,7 @@ import {
   CalendarClock,
   Pencil,
   Plus,
-  Receipt,
+  QrCode,
   ShieldCheck,
   TrainFront,
 } from 'lucide-react';
@@ -35,7 +35,7 @@ interface OverviewViewProps {
   recentExpenses: ExpenseEntry[];
   pendingRecurringCount: number;
   onNavigate: (section: NavSection) => void;
-  onOpenAddExpense: (preset?: 'default' | 'irctc') => void;
+  onOpenAddExpense: (preset?: 'default' | 'irctc' | 'upi') => void;
   onEditExpense: (expense: ExpenseEntry) => void;
   onFilterByApp: (appId: AppSpendInsight['appId']) => void;
 }
@@ -107,17 +107,18 @@ export function OverviewView({
 
         <button
           type="button"
-          onClick={() => onNavigate('security')}
-          className="flex items-center gap-2.5 sm:gap-3 px-3 py-3 sm:px-4 bg-white border border-slate-200 hover:border-slate-300 hover:bg-slate-50 rounded-xl text-left transition-colors group"
+          data-testid="quick-upi-hub-btn"
+          onClick={() => onNavigate('upi')}
+          className="flex items-center gap-2.5 sm:gap-3 px-3 py-3 sm:px-4 bg-white border border-slate-200 hover:border-teal-300 hover:bg-teal-50/40 rounded-xl text-left transition-colors group"
         >
-          <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 flex items-center justify-center shrink-0">
-            <Receipt className="w-4 h-4" aria-hidden="true" />
+          <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 flex items-center justify-center shrink-0">
+            <QrCode className="w-4 h-4" aria-hidden="true" />
           </span>
           <div className="min-w-0">
-            <p className="text-xs font-semibold text-slate-900 truncate">
-              Read Receipts
+            <p className="text-xs font-semibold text-slate-900 group-hover:text-teal-900 truncate">
+              UPI Hub
             </p>
-            <p className="text-[11px] text-slate-500 truncate">UPI, SMS &amp; CSV</p>
+            <p className="text-[11px] text-slate-500 truncate">SMS, QR &amp; Shots</p>
           </div>
         </button>
 

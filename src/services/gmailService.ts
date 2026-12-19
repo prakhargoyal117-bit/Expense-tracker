@@ -194,7 +194,12 @@ export async function scanGmailOrderReceipts(
           ? parseGmailReceiptMessage(rawMsg)
           : parseGmailReceiptMessage(rawMsg) ?? parseOnlinePaymentReceipt(rawMsg);
 
-    if (parsed && (!appFilter || parsed.appId === appFilter)) {
+    if (
+      parsed &&
+      (!appFilter ||
+        parsed.appId === appFilter ||
+        (appFilter === 'upi_payment' && Boolean(parsed.upiMeta?.upiApp)))
+    ) {
       importedEntries.push(parsed);
     }
   }

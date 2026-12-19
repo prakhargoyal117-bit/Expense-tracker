@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Download, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { ModalDialog } from './ModalDialog';
 
 interface PWAInstallButtonProps {
   showAlwaysInSettings?: boolean;
@@ -49,17 +50,13 @@ export function PWAInstallButton({
           <span>{isIOS ? 'Install on iOS' : 'How to Install App'}</span>
         </button>
 
-        {showGuideModal && (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50"
-            role="presentation"
-          >
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="pwa-install-guide-title"
-              className="w-full max-w-sm bg-white border border-slate-200 rounded-xl shadow-lg p-6 space-y-4"
-            >
+        <ModalDialog
+          isOpen={showGuideModal}
+          onClose={() => setShowGuideModal(false)}
+          ariaLabelledBy="pwa-install-guide-title"
+          maxWidthClass="w-full max-w-sm"
+        >
+          <div className="w-full bg-white border border-slate-200 rounded-xl shadow-lg p-6 space-y-4">
               <div className="flex items-start justify-between gap-3">
                 <h3
                   id="pwa-install-guide-title"
@@ -111,9 +108,8 @@ export function PWAInstallButton({
               >
                 Got it
               </button>
-            </div>
           </div>
-        )}
+        </ModalDialog>
       </>
     );
   }

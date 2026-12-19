@@ -1,4 +1,4 @@
-import { type ChangeEvent } from 'react';
+import { useState, type ChangeEvent } from 'react';
 import { Download, Pencil, Plus, Search, Trash2, Upload } from 'lucide-react';
 import {
   type AppId,
@@ -34,13 +34,19 @@ export function TransactionsView({
   onExportCsv,
   onImportCsvText,
 }: TransactionsViewProps) {
+  const [csvImportMsg, setCsvImportMsg] = useState<string | null>(null);
   const totalFiltered = expenses.reduce((sum, item) => sum + item.amount, 0);
 
   const handleCsvUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const text = await file.text();
-    onImportCsvText(text);
+    const count = onImportCsvText(text);
+    setCsvImportMsg(
+      count > 0
+        ? `Imported ${count} new debit row(s) from ${file.name}.`
+        : `No new debit rows found in ${file.name} (credits or duplicates were skipped).`,
+    );
     e.target.value = '';
   };
 
@@ -197,6 +203,11 @@ export function TransactionsView({
             </button>
           </div>
         </div>
+        {csvImportMsg && (
+          <p role="status" className="text-xs font-medium text-teal-900 bg-teal-50 border border-teal-200 rounded-lg px-3 py-2">
+            {csvImportMsg}
+          </p>
+        )}
       </div>
 
       {/* Ledger Table */}

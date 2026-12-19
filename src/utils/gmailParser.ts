@@ -4,6 +4,12 @@ import {
   type ExpenseEntry,
   PaymentMode,
 } from '../types/expense';
+import { getTodayDateStr } from '../data/seedData';
+import {
+  detectUpiAppFromVpa,
+  extractVpaFromText,
+  parseFlexibleIndianDate,
+} from './upiHelpers';
 
 export interface GmailRawMessage {
   id: string;
@@ -167,16 +173,27 @@ export function matchAppFromEmail(from: string, subject: string, text: string): 
   return null;
 }
 
+function stripBankBalanceTail(text: string): string {
+  // Remove trailing available/clear balance snippets so balance figures (e.g. "Avl Bal Rs 12,450.00") are never picked as spend
+  return text.replace(
+    /(?:avl\.?\s*bal(?:ance)?|avail\.?\s*bal(?:ance)?|available\s*bal(?:ance)?|clear\s*bal(?:ance)?|closing\s*bal(?:ance)?|total\s*bal(?:ance)?|a\/c\s*bal(?:ance)?|bal(?:ance)?\s*(?:is|:))\s*[:\-]?\s*(?:₹|rs\.?|inr)?\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?/gi,
+    ' ',
+  );
+}
+
 export function extractAmountINR(text: string): number | null {
-  // Prioritize explicit final total labels first (avoiding "Subtotal"), then fare/paid labels, then currency markers
+  const sanitized = stripBankBalanceTail(text);
+
+  // Prioritize explicit final total labels first (avoiding "Subtotal"), then bank debit / fare / paid labels, then currency markers
   const priorityPatterns = [
     /(?:grand\s*total|order\s*total|total\s*paid|amount\s*paid|total\s*amount|bill\s*total|total\s*fare|net\s*payable|(?<!sub\s*)(?<!sub)\btotal)\s*[:\-]?\s*(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i,
-    /(?:ticket\s*fare|fare|paid)\s*[:\-]?\s*(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i,
+    /(?:debited\s*(?:by|for|with|of)?|spent|sent|paid|ticket\s*fare|fare)\s*[:\-]?\s*(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i,
+    /debited\s*(?:by|for|with|of)\s*(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i,
     /(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/gi,
   ];
 
-  for (const re of priorityPatterns.slice(0, 2)) {
-    const match = re.exec(text);
+  for (const re of priorityPatterns.slice(0, 3)) {
+    const match = re.exec(sanitized);
     if (match && match[1]) {
       const val = Math.round(Number(match[1].replace(/,/g, '')));
       if (Number.isFinite(val) && val > 0 && val < 500_000) {
@@ -185,13 +202,13 @@ export function extractAmountINR(text: string): number | null {
     }
   }
 
-  const allMatches = Array.from(text.matchAll(priorityPatterns[2]));
+  const allMatches = Array.from(sanitized.matchAll(priorityPatterns[3]));
   const candidates = allMatches
     .map((m) => Math.round(Number(m[1].replace(/,/g, ''))))
     .filter((n) => Number.isFinite(n) && n > 0 && n < 500_000);
 
   if (candidates.length === 0) return null;
-  // Often the largest or last total on a receipt is the order total (avoid picking ₹20 delivery fee when ₹349 total exists)
+  // Often the largest total on an email receipt is the order total (avoid picking ₹20 delivery fee when ₹349 total exists)
   return Math.max(...candidates);
 }
 
@@ -409,6 +426,10 @@ const ONLINE_PAYMENT_APP_MATCHERS: PaymentAppMatcher[] = [
     patterns: [/\bslice\s*(?:pay|upi|card)?\b/i],
   },
   {
+    name: 'Super.money',
+    patterns: [/super\.?money/i, /@superyes\b/i],
+  },
+  {
     name: 'FamPay',
     patterns: [/\bfampay\b/i, /\bfamx\b/i, /\bfamapp\b/i, /@fam\b/i, /fampay\.in/i],
   },
@@ -422,6 +443,7 @@ const ONLINE_PAYMENT_APP_MATCHERS: PaymentAppMatcher[] = [
       /\bupi\s*(?:ref|reference|id|txn|transaction|payment)\b/i,
       /\b(?:paid|debited|sent)\s*(?:via|using|through|by)\s*upi\b/i,
       /\bvpa\b/i,
+      /\bupi\/(?:dr|p2m|p2a)\//i,
     ],
   },
 ];
@@ -434,83 +456,139 @@ export function detectOnlinePaymentApp(
   const combined = `${from}\n${subject}\n${text.slice(0, 600)}`;
   for (const matcher of ONLINE_PAYMENT_APP_MATCHERS) {
     if (matcher.patterns.some((re) => re.test(combined))) {
+      if (matcher.name === 'UPI Payment App') {
+        const vpa = extractVpaFromText(combined);
+        const byVpa = detectUpiAppFromVpa(vpa);
+        if (byVpa) return byVpa;
+        if (/\b(?:hdfc|sbi|icici|axis|kotak|pnb|bob|canara|indusind|yes\s*bank|federal|airtel|jio)\b/i.test(combined)) {
+          return 'Bank UPI';
+        }
+      }
       return matcher.name;
     }
+  }
+  const vpa = extractVpaFromText(combined);
+  const byVpa = detectUpiAppFromVpa(vpa);
+  if (byVpa) return byVpa;
+  if (/\b(?:a\/c|acct|account)\b.*\bdebited\b/i.test(combined) && /\b(?:upi|vpa)\b/i.test(combined)) {
+    return 'Bank UPI';
   }
   return null;
 }
 
 function inferExpenseCategory(text: string): ExpenseCategory {
   if (
-    /\b(chai|tea|coffee|cafe|canteen|mess|biryani|pizza|burger|food|bakery|kitchen|restaurant|dhaba|tiffin|eatsure|zomato|swiggy)\b/i.test(
+    /\b(chai|tea|coffee|cafe|canteen|mess|biryani|pizza|burger|food|bakery|kitchen|restaurant|dhaba|tiffin|sweets|snacks|eatsure|zomato|swiggy)\b/i.test(
       text,
     )
   ) {
     return ExpenseCategory.FOOD;
   }
   if (
-    /\b(uber|ola|rapido|metro|auto|cab|rickshaw|bus|train|irctc|petrol|fuel|parking|toll)\b/i.test(
+    /\b(uber|ola|rapido|metro|auto|cab|rickshaw|bus|train|irctc|petrol|fuel|diesel|parking|toll|fastag)\b/i.test(
       text,
     )
   ) {
     return ExpenseCategory.TRANSPORT;
   }
   if (
-    /\b(grocery|groceries|mart|supermarket|kirana|milk|dairy|blinkit|zepto|instamart|bigbasket|bbnow|bbdaily|jiomart)\b/i.test(
+    /\b(grocery|groceries|mart|supermarket|kirana|milk|dairy|blinkit|zepto|instamart|bigbasket|bbnow|bbdaily|jiomart|dmart|reliance\s*fresh|vegetables|fruits)\b/i.test(
       text,
     )
   ) {
     return ExpenseCategory.GROCERIES;
   }
   if (
-    /\b(xerox|print|book|stationery|tuition|exam|library|campus|college|course|notebook)\b/i.test(
+    /\b(xerox|print|photocopy|book|stationery|tuition|exam|library|campus|college|course|notebook|fees)\b/i.test(
       text,
     )
   ) {
     return ExpenseCategory.ACADEMICS;
   }
   if (
-    /\b(movie|cinema|bookmyshow|netflix|spotify|prime|hotstar|ticket|concert|gaming)\b/i.test(
+    /\b(movie|cinema|bookmyshow|netflix|spotify|prime|hotstar|ticket|concert|gaming|pvr|inox)\b/i.test(
       text,
     )
   ) {
     return ExpenseCategory.ENTERTAINMENT;
   }
-  if (/\b(amazon|flipkart|meesho|myntra|ajio|nykaa|store|shop|apparel)\b/i.test(text)) {
+  if (
+    /\b(amazon|flipkart|meesho|myntra|ajio|nykaa|store|shop|apparel|pharmacy|medical|chemist|clinic)\b/i.test(
+      text,
+    )
+  ) {
     return ExpenseCategory.SHOPPING;
   }
   return ExpenseCategory.OTHER;
 }
 
-function extractPayeeName(text: string, paymentAppName: string): string {
+function cleanPayeeCandidate(raw: string): string {
+  return raw
+    .replace(/\b(?:vpa|upi\s*id)\b[:\s-]*/gi, '')
+    .replace(/\s*\(?(?:credited|debited)\)?$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractPayeeName(
+  text: string,
+  paymentAppName: string,
+  vpa: string | null,
+): string {
+  // Structured bank UPI narration like UPI/DR/123456789012/SHARMA TEA/HDFC/sharma@okaxis
+  const slashNarration =
+    /\bUPI\/(?:DR|P2M|P2A)\/\d{6,16}\/([A-Za-z0-9 &.'\-\/]{2,42}?)(?:\/|$)/i.exec(text);
+  if (slashNarration?.[1]) {
+    const cleaned = cleanPayeeCandidate(slashNarration[1]);
+    if (cleaned.length >= 2 && !/^(?:upi|dr|cr)$/i.test(cleaned)) {
+      return cleaned;
+    }
+  }
+
   const patterns = [
-    /(?:paid|sent|transferred|payment(?:\s+successful|\s+confirmed)?(?:\s+of)?)\s+(?:(?:₹|rs\.?|inr)\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?\s+)?to\s+([A-Za-z0-9][A-Za-z0-9 &.'\-\/]{1,42}?)(?=\s+(?:via|using|through|on|for|at|upi|ref|with|from)\b|[.,;\n]|$)/i,
-    /(?:merchant|payee|beneficiary)\s*[:\-]\s*([A-Za-z0-9][A-Za-z0-9 &.'\-\/]{1,42}?)(?=\s+(?:via|upi|ref)\b|[.,;\n]|$)/i,
-    /\b(?:paid|debited).*?\bto\s+([A-Za-z0-9][A-Za-z0-9 &.'\-\/]{1,42}?)(?=\s+(?:via|using|through|on|for|at|upi|ref|with)\b|[.,;\n]|$)/i,
-    /\bat\s+([A-Za-z0-9][A-Za-z0-9 &.'\-\/]{1,42}?)(?=\s+(?:via|using|on|upi|ref)\b|[.,;\n]|$)/i,
+    /(?:paid|sent|transferred|payment(?:\s+successful|\s+confirmed)?(?:\s+of)?)\s+(?:(?:₹|rs\.?|inr)\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?\s+)?to\s+(?:vpa\s+)?([A-Za-z0-9][A-Za-z0-9 &.'@_\-\/]{1,48}?)(?=\s+(?:via|using|through|on|for|at|upi|ref|refno|with|from|not\s+you)\b|[.,;\n]|$)/i,
+    /(?:trf\s+to|transfer\s+to)\s+([A-Za-z0-9][A-Za-z0-9 &.'@_\-\/]{1,44}?)(?=\s+(?:ref|refno|utr|on|via|upi|not\s+you)\b|[.,;\n]|$)/i,
+    /(?:merchant|payee|beneficiary|to\s+vpa)\s*[:\-]?\s*([A-Za-z0-9][A-Za-z0-9 &.'@_\-\/]{1,44}?)(?=\s+(?:via|upi|ref|refno|utr|credited)\b|[.,;\n]|$)/i,
+    /\b(?:paid|debited).*?\bto\s+(?:vpa\s+)?([A-Za-z0-9][A-Za-z0-9 &.'@_\-\/]{1,48}?)(?=\s+(?:via|using|through|on|for|at|upi|ref|refno|with)\b|[.,;\n]|$)/i,
+    /;\s*([A-Za-z0-9][A-Za-z0-9 &.'@_\-]{1,44}?)\s+credited\b/i,
+    /\bat\s+([A-Za-z0-9][A-Za-z0-9 &.'\-\/]{1,42}?)(?=\s+(?:via|using|on|upi|ref|refno)\b|[.,;\n]|$)/i,
   ];
 
   for (const pattern of patterns) {
     const match = pattern.exec(text);
-    const candidate = match?.[1]?.trim();
+    const candidate = match?.[1] ? cleanPayeeCandidate(match[1]) : '';
     if (
       candidate &&
       candidate.length >= 2 &&
-      !/^(?:your|the|upi|account|a\/c)$/i.test(candidate)
+      !/^(?:your|the|upi|account|a\/c|vpa|not you)$/i.test(candidate)
     ) {
       return candidate;
     }
+  }
+
+  if (vpa) {
+    const handlePrefix = vpa.split('@')[0]?.replace(/[._-]+/g, ' ').trim();
+    if (handlePrefix && handlePrefix.length >= 3 && !/^\d+$/.test(handlePrefix)) {
+      return handlePrefix;
+    }
+    return vpa;
   }
 
   return `${paymentAppName} Payment`;
 }
 
 function extractUpiRef(text: string): string | null {
-  const match =
-    /(?:upi\s*(?:ref(?:\s*no\.?)?|id|txn(?:\s*id)?)|transaction\s*(?:id|ref(?:erence)?)|utr)\s*[:#\-]?\s*([A-Za-z0-9]{6,24})/i.exec(
+  const explicit =
+    /(?:upi\s*(?:ref(?:\s*no\.?)?|id|txn(?:\s*id)?)|ref(?:\s*no\.?)?|utr|transaction\s*(?:id|ref(?:erence)?))\s*[:#\-]?\s*([A-Za-z0-9]{6,24})/i.exec(
       text,
     );
-  return match?.[1] ?? null;
+  if (explicit?.[1]) return explicit[1];
+
+  const slashRef = /\bUPI\/(?:DR|CR|P2M|P2A)\/(\d{8,18})\b/i.exec(text);
+  if (slashRef?.[1]) return slashRef[1];
+
+  const colonRef = /\bUPI[:\-](\d{9,16})\b/i.exec(text);
+  return colonRef?.[1] ?? null;
 }
 
 export function parseOnlinePaymentReceipt(
@@ -541,11 +619,18 @@ export function parseOnlinePaymentReceipt(
     return null;
   }
 
-  // Reject incoming credits / money received / refunds (only read outgoing payment receipts)
-  if (
-    /\b(credited\s*(?:to|in|into|with)|money\s*received|you\s*(?:have\s*)?received|received\s*(?:from|₹|rs\.?|inr)|refund\s*(?:processed|credited|initiated)|cashback\s*credited)\b/i.test(
+  const hasExplicitDebit =
+    /\b(?:a\/c|acct|account)\b[^.\n]{0,30}\bdebited\b|\bdebited\s*(?:by|for|with|from|of)\b|\b(?:you\s+)?paid\b|\bsent\s*(?:to|₹|rs\.?|inr)\b/i.test(
       fullText,
-    )
+    );
+
+  // Reject incoming credits / money received / refunds (while allowing bank debit SMS like "A/c debited; merchant@ybl credited")
+  if (
+    /\b(money\s*received|you\s*(?:have\s*)?received|received\s*(?:from|₹|rs\.?|inr)|refund\s*(?:processed|credited|initiated)|cashback\s*credited|credited\s*(?:to|in|into)\s*(?:your|a\/c|acct))\b/i.test(
+      fullText,
+    ) ||
+    (!hasExplicitDebit &&
+      /\bcredited\s*(?:to|in|into|with)\b/i.test(fullText))
   ) {
     return null;
   }
@@ -556,11 +641,12 @@ export function parseOnlinePaymentReceipt(
     /\bpnr\s*[:#\-]?\s*\d{10}\b/i.test(fullText);
 
   const hasPaymentConfirmation =
-    /\b(paid|debited|payment\s*(?:of|to|successful|success|confirmed|completed|receipt)|sent\s*(?:to|₹|rs\.?|inr)|upi\s*(?:ref|txn|transaction)|transaction\s*(?:id|ref|successful)|bill\s*paid|order\s*paid|receipt|ticket\s*booked|e-?ticket|fare|booked)\b/i.test(
+    /\b(paid|debited|spent|sent\s*(?:to|₹|rs\.?|inr)|trf\s+to|payment\s*(?:of|to|successful|success|confirmed|completed|receipt)|upi\s*(?:ref|txn|transaction)|upi\/(?:dr|p2m|p2a)|ref\s*no|utr|transaction\s*(?:id|ref|successful)|bill\s*paid|order\s*paid|receipt|ticket\s*booked|e-?ticket|fare|booked)\b/i.test(
       fullText,
     );
   if (!hasPaymentConfirmation) return null;
 
+  const vpa = extractVpaFromText(fullText);
   const paymentAppName = detectOnlinePaymentApp(from, subject, fullText);
   if (!paymentAppName && !isIrctcTicket) return null;
 
@@ -574,14 +660,36 @@ export function parseOnlinePaymentReceipt(
     date = formatted.date;
     time = formatted.time;
   } else {
-    const inlineDateMatch = /\b(\d{4}-\d{2}-\d{2})\b/.exec(fullText);
-    date = inlineDateMatch?.[1] ?? msg.defaultDate ?? '2026-11-15';
-    time = '18:00';
+    const inlineDate =
+      parseFlexibleIndianDate(
+        /(?:\bon\b|\bdate\b)\s*[:\-]?\s*([0-9]{1,4}[-/\s][A-Za-z0-9]{2,9}[-/\s][0-9]{2,4})/i.exec(
+          fullText,
+        )?.[1] ??
+          /\b(\d{4}-\d{2}-\d{2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{1,2}[-\s][A-Za-z]{3,9}[-\s]\d{2,4})\b/.exec(
+            fullText,
+          )?.[1] ??
+          '',
+      );
+    date = inlineDate ?? msg.defaultDate ?? getTodayDateStr();
+    const inlineTimeMatch = /\b([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?\s*(am|pm)?\b/i.exec(
+      fullText,
+    );
+    if (inlineTimeMatch) {
+      let hh = Number(inlineTimeMatch[1]);
+      const mm = inlineTimeMatch[2];
+      const mer = inlineTimeMatch[3]?.toLowerCase();
+      if (mer === 'pm' && hh < 12) hh += 12;
+      if (mer === 'am' && hh === 12) hh = 0;
+      time = `${String(hh).padStart(2, '0')}:${mm}`;
+    } else {
+      time = '18:00';
+    }
   }
+
+  const upiRef = extractUpiRef(fullText);
 
   if (isIrctcTicket) {
     const { pnr, trainNo } = extractIrctcDetails(fullText);
-    const upiRef = extractUpiRef(fullText);
     const metaParts = [
       pnr ? `PNR ${pnr}` : null,
       trainNo ? `Train ${trainNo}` : null,
@@ -607,17 +715,31 @@ export function parseOnlinePaymentReceipt(
         metaParts.length > 0
           ? `IRCTC e-ticket · ${metaParts.join(' · ')}`
           : 'IRCTC e-ticket receipt',
+      upiMeta:
+        paymentAppName || vpa || upiRef
+          ? {
+              upiApp: paymentAppName ?? undefined,
+              vpa: vpa ?? undefined,
+              utr: upiRef ?? undefined,
+              payeeRaw: 'IRCTC',
+            }
+          : undefined,
     };
   }
 
   const effectivePaymentApp = paymentAppName!;
-  const payee = extractPayeeName(fullText, effectivePaymentApp);
-  const matchedMerchantApp = matchAppFromEmail('', payee, payee);
-  const upiRef = extractUpiRef(fullText);
+  const payee = extractPayeeName(fullText, effectivePaymentApp, vpa);
+  const matchedMerchantApp = matchAppFromEmail('', payee, `${payee} ${vpa ?? ''}`);
 
   const merchantLabel = payee.toLowerCase().includes(effectivePaymentApp.toLowerCase())
     ? payee
     : `${payee} (${effectivePaymentApp})`;
+
+  const noteParts = [
+    `${effectivePaymentApp} payment receipt`,
+    vpa ? `VPA ${vpa}` : null,
+    upiRef ? `Ref ${upiRef}` : null,
+  ].filter(Boolean);
 
   return {
     id: msg.id.startsWith('gmail-') || msg.id.startsWith('pay-') ? msg.id : `pay-${msg.id}`,
@@ -626,12 +748,16 @@ export function parseOnlinePaymentReceipt(
     date,
     time,
     mode: PaymentMode.ONLINE,
-    category: matchedMerchantApp?.category ?? inferExpenseCategory(`${payee} ${fullText}`),
+    category: matchedMerchantApp?.category ?? inferExpenseCategory(`${payee} ${vpa ?? ''} ${fullText}`),
     appId: matchedMerchantApp?.appId ?? 'upi_payment',
     source: 'app_sync',
-    notes: upiRef
-      ? `${effectivePaymentApp} payment receipt · Ref ${upiRef}`
-      : `${effectivePaymentApp} payment receipt`,
+    notes: noteParts.join(' · '),
+    upiMeta: {
+      upiApp: effectivePaymentApp,
+      vpa: vpa ?? undefined,
+      utr: upiRef ?? undefined,
+      payeeRaw: payee,
+    },
   };
 }
 
@@ -650,14 +776,27 @@ export function parsePaymentAppReceiptBatch(
     .map((b) => b.trim())
     .filter(Boolean);
 
-  // If user pasted multiple single-line receipts separated by single newlines
-  const candidates =
-    blocks.length === 1 && blocks[0].includes('\n')
-      ? blocks[0]
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .filter(Boolean)
-      : blocks;
+  // Split single-newline blocks only when multiple lines are standalone alerts/receipts (not a single multi-line SMS)
+  let candidates = blocks;
+  if (blocks.length === 1 && blocks[0].includes('\n')) {
+    const lines = blocks[0]
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const hasContinuationLine = lines.some((l) =>
+      /^(?:on\s+\d|to\s+|at\s+|via\s+|for\s+|from\s+|upi\s*ref|ref\s*no|refno|utr|avl\.?\s*bal|avail\.?\s*bal|clear\s*bal|not\s+you)/i.test(
+        l,
+      ),
+    );
+    const standaloneLines = lines.filter((l) =>
+      /\b(?:paid|debited|credited|received|otp|verification\s*code|scratch\s*card|cashback|pnr|ticket\s*booked)\b/i.test(
+        l,
+      ),
+    );
+    if (!hasContinuationLine && standaloneLines.length >= 2 && standaloneLines.length === lines.length) {
+      candidates = lines;
+    }
+  }
 
   const receipts: ExpenseEntry[] = [];
   let ignoredCount = 0;
@@ -683,13 +822,21 @@ export function parsePaymentAppReceiptBatch(
   };
 }
 
-export function parseStatementCsv(csvText: string): ExpenseEntry[] {
+export interface CsvStatementParseResult {
+  entries: ExpenseEntry[];
+  skippedCredits: number;
+  skippedInvalid: number;
+}
+
+export function parseStatementCsvDetailed(csvText: string): CsvStatementParseResult {
   const lines = csvText
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
 
-  if (lines.length < 2) return [];
+  if (lines.length < 2) {
+    return { entries: [], skippedCredits: 0, skippedInvalid: 0 };
+  }
 
   const splitCsvLine = (line: string): string[] => {
     const out: string[] = [];
@@ -723,59 +870,133 @@ export function parseStatementCsv(csvText: string): ExpenseEntry[] {
       h.includes('description') ||
       h.includes('item') ||
       h.includes('narration') ||
+      h.includes('particular') ||
+      h.includes('remark') ||
       h.includes('title'),
   );
-  const amtIdx = headers.findIndex(
-    (h) => h.includes('amount') || h.includes('debit') || h.includes('total') || h.includes('inr'),
+  const debitIdx = headers.findIndex(
+    (h) =>
+      h.includes('debit') ||
+      h.includes('withdrawal') ||
+      h.includes('dr amt') ||
+      h.includes('paid'),
+  );
+  const creditIdx = headers.findIndex(
+    (h) => h.includes('credit') || h.includes('deposit') || h.includes('cr amt'),
+  );
+  const amtIdx =
+    debitIdx !== -1
+      ? debitIdx
+      : headers.findIndex(
+          (h) => h.includes('amount') || h.includes('total') || h.includes('inr'),
+        );
+  const typeIdx = headers.findIndex(
+    (h) => h === 'type' || h.includes('dr/cr') || h.includes('cr/dr'),
   );
   const modeIdx = headers.findIndex((h) => h.includes('mode') || h.includes('payment'));
+  const utrIdx = headers.findIndex(
+    (h) => h.includes('utr') || h.includes('ref') || h.includes('txn'),
+  );
 
-  if (descIdx === -1 || amtIdx === -1) return [];
+  if (descIdx === -1 || amtIdx === -1) {
+    return { entries: [], skippedCredits: 0, skippedInvalid: 0 };
+  }
 
+  const todayFallback = getTodayDateStr();
   const entries: ExpenseEntry[] = [];
+  let skippedCredits = 0;
+  let skippedInvalid = 0;
+
   for (let i = 1; i < lines.length; i += 1) {
     const cols = splitCsvLine(lines[i]);
     const merchant = cols[descIdx]?.trim();
-    const rawAmt = cols[amtIdx]?.replace(/[₹,\s]/g, '');
-    const amount = Math.round(Number(rawAmt));
 
-    if (!merchant || !Number.isFinite(amount) || amount <= 0) continue;
+    const typeVal = typeIdx !== -1 ? (cols[typeIdx] ?? '').trim().toLowerCase() : '';
+    const creditVal =
+      creditIdx !== -1 ? Number((cols[creditIdx] ?? '').replace(/[₹,\s]/g, '')) : 0;
+    const rawAmtStr = (cols[amtIdx] ?? '').replace(/[₹,\s]/g, '');
+    const numericAmt = Number(rawAmtStr);
 
-    let date = '2026-11-15';
-    if (dateIdx !== -1 && cols[dateIdx]) {
-      const rawDate = cols[dateIdx].slice(0, 10);
-      if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
-        date = rawDate;
-      } else {
-        const parsed = new Date(cols[dateIdx]);
-        if (!Number.isNaN(parsed.getTime())) {
-          date = parsed.toISOString().slice(0, 10);
-        }
-      }
+    if (
+      typeVal === 'cr' ||
+      typeVal === 'credit' ||
+      (debitIdx !== -1 &&
+        (!Number.isFinite(numericAmt) || numericAmt <= 0) &&
+        Number.isFinite(creditVal) &&
+        creditVal > 0) ||
+      numericAmt < 0
+    ) {
+      skippedCredits += 1;
+      continue;
     }
+
+    const amount = Math.round(numericAmt);
+    if (!merchant || !Number.isFinite(amount) || amount <= 0) {
+      skippedInvalid += 1;
+      continue;
+    }
+
+    const date =
+      (dateIdx !== -1 && cols[dateIdx]
+        ? parseFlexibleIndianDate(cols[dateIdx])
+        : null) ?? todayFallback;
 
     const modeStr = modeIdx !== -1 ? (cols[modeIdx] ?? '') : '';
     const mode = /\bcash\b|\bcod\b/i.test(modeStr)
       ? PaymentMode.CASH
-      : /\bonline\b|\bupi\b|\bcard\b/i.test(modeStr)
+      : /\bonline\b|\bupi\b|\bcard\b|\bimps\b|\bneft\b/i.test(modeStr)
         ? PaymentMode.ONLINE
         : detectPaymentMode(merchant);
 
+    const vpa = extractVpaFromText(merchant);
+    const utr = (utrIdx !== -1 ? cols[utrIdx]?.trim() : null) || extractUpiRef(merchant);
+    const upiApp =
+      mode === PaymentMode.ONLINE
+        ? detectOnlinePaymentApp('', '', `${merchant} ${modeStr}`) ??
+          detectUpiAppFromVpa(vpa) ??
+          (/\bupi\b/i.test(`${merchant} ${modeStr}`) ? 'Bank UPI' : null)
+        : null;
+
     const matched = matchAppFromEmail('', merchant, merchant);
+    const cleanMerchant = upiApp
+      ? extractPayeeName(merchant, upiApp, vpa)
+      : merchant;
 
     entries.push({
       id: `csv-${Date.now()}-${i}`,
-      merchant: merchant.slice(0, 120),
+      merchant: (cleanMerchant || merchant).slice(0, 120),
       amount,
       date,
       time: '12:00',
       mode,
-      category: matched?.category ?? ExpenseCategory.OTHER,
-      appId: matched?.appId ?? 'manual',
-      source: matched ? 'app_sync' : 'manual',
-      notes: 'Imported from CSV statement',
+      category:
+        matched?.category ??
+        (upiApp ? inferExpenseCategory(`${merchant} ${vpa ?? ''}`) : ExpenseCategory.OTHER),
+      appId: matched?.appId ?? (upiApp ? 'upi_payment' : 'manual'),
+      source: matched || upiApp ? 'app_sync' : 'manual',
+      notes: [
+        'Imported from CSV statement',
+        upiApp ? `via ${upiApp}` : null,
+        vpa ? `VPA ${vpa}` : null,
+        utr ? `Ref ${utr}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      upiMeta:
+        upiApp || vpa || utr
+          ? {
+              upiApp: upiApp ?? undefined,
+              vpa: vpa ?? undefined,
+              utr: utr ?? undefined,
+              payeeRaw: cleanMerchant || merchant,
+            }
+          : undefined,
     });
   }
 
-  return entries;
+  return { entries, skippedCredits, skippedInvalid };
+}
+
+export function parseStatementCsv(csvText: string): ExpenseEntry[] {
+  return parseStatementCsvDetailed(csvText).entries;
 }

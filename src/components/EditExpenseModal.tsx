@@ -11,6 +11,7 @@ import {
 } from '../types/expense';
 import { formatINR, validateManualExpense } from '../utils/analytics';
 import { computeGroupOrderSplit } from '../utils/reminders';
+import { ModalDialog } from './ModalDialog';
 
 interface EditExpenseModalProps {
   expense: ExpenseEntry | null;
@@ -63,8 +64,6 @@ export function EditExpenseModal({
     }
   }, [expense]);
 
-  if (!expense) return null;
-
   const applyGroupSplit = (billVal: number, countVal: number) => {
     if (!Number.isFinite(billVal) || billVal <= 0) return;
     const split = computeGroupOrderSplit(billVal, countVal);
@@ -73,6 +72,7 @@ export function EditExpenseModal({
   };
 
   const handleToggleGroupSplit = (checked: boolean) => {
+    if (!expense) return;
     setIsGroupSplit(checked);
     if (checked) {
       const bill = Number(totalBillInput) || Number(amount) || expense.amount;
@@ -89,6 +89,7 @@ export function EditExpenseModal({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (!expense) return;
     const validationErrors = validateManualExpense({
       merchant,
       amount,
@@ -136,16 +137,13 @@ export function EditExpenseModal({
   const groupCoveredAmount = Math.max(0, numericBillPreview - numericSharePreview);
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50"
-      role="presentation"
+    <ModalDialog
+      isOpen={Boolean(expense)}
+      onClose={onClose}
+      ariaLabelledBy="edit-expense-title"
+      maxWidthClass="w-full max-w-lg"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="edit-expense-title"
-        className="w-full max-w-lg bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden max-h-[92vh] flex flex-col"
-      >
+      <div className="w-full bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden max-h-[90vh] flex flex-col">
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4 shrink-0">
           <div>
             <h2 id="edit-expense-title" className="text-base font-semibold text-slate-900">
@@ -486,6 +484,6 @@ export function EditExpenseModal({
           </div>
         </form>
       </div>
-    </div>
+    </ModalDialog>
   );
 }

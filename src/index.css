@@ -29,6 +29,26 @@
   font-variant-numeric: tabular-nums;
 }
 
+dialog.sv-dialog {
+  margin: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100dvh - 2rem);
+  overflow: visible;
+}
+
+dialog.sv-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.sv-dialog::backdrop {
+  background: rgb(15 23 42 / 0.5);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

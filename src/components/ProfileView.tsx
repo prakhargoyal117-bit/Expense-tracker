@@ -22,6 +22,7 @@ import {
   type RecurringExpense,
 } from '../types/expense';
 import { formatAppLabel, formatINR, formatMonthLabel } from '../utils/analytics';
+import { getCurrentMonthStr } from '../data/seedData';
 import {
   AVATAR_COLOR_SWATCHES,
   PROFILE_ROLE_PRESETS,
@@ -112,7 +113,7 @@ export function ProfileView({
   }, [displayName, profileLabel, monthlyBudget, savingsGoal, avatarColor]);
 
   const effectiveMonth =
-    selectedMonth === 'all' ? new Date().toISOString().slice(0, 7) : selectedMonth;
+    selectedMonth === 'all' ? getCurrentMonthStr() : selectedMonth;
   const recurringStats = computeRecurringSummary(recurringExpenses, effectiveMonth);
 
   const initials =

@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertCircle,
   Bell,
@@ -78,6 +78,7 @@ interface AppsAndSecurityViewProps {
   onImportPaymentReceipts: (rawText: string) => {
     imported: number;
     ignored: number;
+    duplicates?: number;
     totalScanned: number;
   };
   onImportCsvText: (csvText: string) => number;
@@ -147,6 +148,10 @@ export function AppsAndSecurityView({
 
   const [budgetInput, setBudgetInput] = useState(String(monthlyBudget));
   const [budgetSaved, setBudgetSaved] = useState(false);
+
+  useEffect(() => {
+    setBudgetInput(String(monthlyBudget));
+  }, [monthlyBudget]);
 
   const [revokingAppId, setRevokingAppId] = useState<AppId | null>(null);
   const [csvNotice, setCsvNotice] = useState<string | null>(null);
@@ -518,8 +523,16 @@ export function AppsAndSecurityView({
                 const summary = onImportPaymentReceipts(paymentReceiptInput);
                 if (summary.imported > 0) {
                   setPaymentReceiptInput('');
+                  const dupText =
+                    summary.duplicates && summary.duplicates > 0
+                      ? ` · Skipped ${summary.duplicates} duplicate(s)`
+                      : '';
                   setPaymentReceiptNotice(
-                    `Imported ${summary.imported} payment receipt(s) into your encrypted vault · Ignored ${summary.ignored} non-receipt message(s) (OTPs, promos, or credits).`,
+                    `Imported ${summary.imported} payment receipt(s) into your encrypted vault${dupText} · Ignored ${summary.ignored} non-receipt message(s) (OTPs, promos, or credits).`,
+                  );
+                } else if (summary.duplicates && summary.duplicates > 0) {
+                  setPaymentReceiptNotice(
+                    `Scanned ${summary.totalScanned} message(s) · All ${summary.duplicates} matching UPI/payment receipt(s) are already in your vault.`,
                   );
                 } else {
                   setPaymentReceiptNotice(

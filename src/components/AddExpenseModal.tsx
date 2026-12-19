@@ -9,15 +9,17 @@ import {
   PaymentMode,
   type ValidationErrors,
 } from '../types/expense';
-import { TODAY_DATE } from '../data/seedData';
+import { getTodayDateStr } from '../data/seedData';
 import { formatINR, validateManualExpense } from '../utils/analytics';
-import { computeGroupOrderSplit } from '../utils/reminders';
+import { computeGroupOrderSplit, getLocalHHmm } from '../utils/reminders';
+import { detectUpiAppFromVpa } from '../utils/upiHelpers';
+import { ModalDialog } from './ModalDialog';
 
 interface AddExpenseModalProps {
   isOpen: boolean;
   apps: ConnectedApp[];
   defaultDate?: string;
-  initialPreset?: 'default' | 'irctc';
+  initialPreset?: 'default' | 'irctc' | 'upi';
   onClose: () => void;
   onSubmitExpense: (input: ManualExpenseInput) => void;
 }
@@ -32,13 +34,15 @@ export function AddExpenseModal({
 }: AddExpenseModalProps) {
   const [merchant, setMerchant] = useState('');
   const [amount, setAmount] = useState('');
-  const [date, setDate] = useState(defaultDate || TODAY_DATE);
-  const [time, setTime] = useState('14:00');
+  const [date, setDate] = useState(defaultDate || getTodayDateStr());
+  const [time, setTime] = useState(() => getLocalHHmm());
   const [mode, setMode] = useState<PaymentMode>(PaymentMode.ONLINE);
   const [category, setCategory] = useState<ExpenseCategory>(ExpenseCategory.FOOD);
   const [appId, setAppId] = useState<AppId>('manual');
   const [notes, setNotes] = useState('');
   const [upiProvider, setUpiProvider] = useState<string>('');
+  const [upiVpa, setUpiVpa] = useState<string>('');
+  const [upiUtr, setUtr] = useState<string>('');
   const [errors, setErrors] = useState<ValidationErrors>({});
   const [isGroupSplit, setIsGroupSplit] = useState(false);
   const [totalBillInput, setTotalBillInput] = useState('');
@@ -71,7 +75,15 @@ export function AddExpenseModal({
 
   useEffect(() => {
     if (isOpen) {
-      setDate(defaultDate || TODAY_DATE);
+      setDate(defaultDate || getTodayDateStr());
+      setTime(getLocalHHmm());
+      setAmount('');
+      setNotes('');
+      setUpiVpa('');
+      setUtr('');
+      setIsGroupSplit(false);
+      setTotalBillInput('');
+      setSplitCountInput('2');
       setErrors({});
       if (initialPreset === 'irctc') {
         setAppId('irctc');
@@ -79,6 +91,12 @@ export function AddExpenseModal({
         setMode(PaymentMode.ONLINE);
         setMerchant('IRCTC Train Ticket');
         setUpiProvider('');
+      } else if (initialPreset === 'upi') {
+        setMerchant('');
+        setAppId('upi_payment');
+        setMode(PaymentMode.ONLINE);
+        setCategory(ExpenseCategory.OTHER);
+        setUpiProvider('Google Pay');
       } else {
         setMerchant('');
         setAppId('manual');
@@ -88,8 +106,6 @@ export function AddExpenseModal({
       }
     }
   }, [isOpen, defaultDate, initialPreset]);
-
-  if (!isOpen) return null;
 
   const sortedApps = [...apps].sort((a, b) => Number(b.isConnected) - Number(a.isConnected));
 
@@ -116,13 +132,20 @@ export function AddExpenseModal({
       }
     }
 
+    const cleanVpa = upiVpa.trim().toLowerCase();
+    const cleanUtr = upiUtr.trim();
+    const resolvedProvider =
+      upiProvider || detectUpiAppFromVpa(cleanVpa) || '';
+
     const trimmedNotes = notes.trim();
-    const finalNotes =
-      appId === 'upi_payment' && upiProvider
-        ? trimmedNotes
-          ? `Paid via ${upiProvider} · ${trimmedNotes}`
-          : `Paid via ${upiProvider}`
-        : trimmedNotes || undefined;
+    const noteParts: string[] = [];
+    if (appId === 'upi_payment' || resolvedProvider || cleanVpa || cleanUtr) {
+      if (resolvedProvider) noteParts.push(`Paid via ${resolvedProvider}`);
+      if (cleanVpa) noteParts.push(`VPA ${cleanVpa}`);
+      if (cleanUtr) noteParts.push(`Ref ${cleanUtr}`);
+    }
+    if (trimmedNotes) noteParts.push(trimmedNotes);
+    const finalNotes = noteParts.length > 0 ? noteParts.join(' · ') : undefined;
 
     const payload: ManualExpenseInput = {
       merchant,
@@ -134,6 +157,15 @@ export function AddExpenseModal({
       appId,
       notes: finalNotes,
       groupSplit,
+      upiMeta:
+        appId === 'upi_payment' || resolvedProvider || cleanVpa || cleanUtr
+          ? {
+              upiApp: resolvedProvider || 'Bank UPI',
+              vpa: cleanVpa || undefined,
+              utr: cleanUtr || undefined,
+              payeeRaw: merchant.trim() || undefined,
+            }
+          : undefined,
     };
 
     const nextErrors = validateManualExpense(payload);
@@ -143,28 +175,17 @@ export function AddExpenseModal({
     }
 
     onSubmitExpense(payload);
-    setMerchant('');
-    setAmount('');
-    setNotes('');
-    setUpiProvider('');
-    setIsGroupSplit(false);
-    setTotalBillInput('');
-    setSplitCountInput('2');
-    setErrors({});
     onClose();
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50"
-      role="presentation"
+    <ModalDialog
+      isOpen={isOpen}
+      onClose={onClose}
+      ariaLabelledBy="add-expense-title"
+      maxWidthClass="w-full max-w-lg"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="add-expense-title"
-        className="w-full max-w-lg bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden"
-      >
+      <div className="w-full bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
           <div>
             <h2 id="add-expense-title" className="text-base font-semibold text-slate-900">
@@ -224,31 +245,65 @@ export function AddExpenseModal({
           </div>
 
           {appId === 'upi_payment' && (
-            <div className="space-y-1.5" data-testid="upi-provider-selector">
-              <span className="block text-[11px] font-medium text-slate-600">
-                UPI App Used (optional)
-              </span>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(['Google Pay', 'PhonePe', 'Paytm', 'FamPay', 'Navi UPI', 'BHIM'] as const).map(
-                  (provider) => {
-                    const active = upiProvider === provider;
-                    return (
-                      <button
-                        key={provider}
-                        type="button"
-                        onClick={() => setUpiProvider(active ? '' : provider)}
-                        aria-pressed={active}
-                        className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                          active
-                            ? 'bg-teal-700 text-white border-teal-700'
-                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                        }`}
-                      >
-                        {provider}
-                      </button>
-                    );
-                  },
-                )}
+            <div className="space-y-3 p-3.5 rounded-xl bg-teal-50/60 border border-teal-200/80" data-testid="upi-provider-selector">
+              <div className="space-y-1.5">
+                <span className="block text-[11px] font-medium text-slate-700">
+                  UPI App Used (optional)
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(['Google Pay', 'PhonePe', 'Paytm', 'FamPay', 'Navi UPI', 'BHIM UPI', 'Super.money', 'CRED'] as const).map(
+                    (provider) => {
+                      const active = upiProvider === provider;
+                      return (
+                        <button
+                          key={provider}
+                          type="button"
+                          onClick={() => setUpiProvider(active ? '' : provider)}
+                          aria-pressed={active}
+                          className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                            active
+                              ? 'bg-teal-700 text-white border-teal-700'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {provider}
+                        </button>
+                      );
+                    },
+                  )}
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label htmlFor="add-upi-vpa" className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Payee UPI ID / VPA (optional)
+                  </label>
+                  <input
+                    id="add-upi-vpa"
+                    type="text"
+                    value={upiVpa}
+                    onChange={(e) => setUpiVpa(e.target.value)}
+                    placeholder="e.g. chai@okaxis"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-teal-700"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="add-upi-utr" className="block text-[11px] font-medium text-slate-700 mb-1">
+                    UTR / Ref No. (optional)
+                  </label>
+                  <input
+                    id="add-upi-utr"
+                    type="text"
+                    value={upiUtr}
+                    onChange={(e) => setUtr(e.target.value)}
+                    placeholder="12-digit UPI Ref"
+                    inputMode="numeric"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-teal-700"
+                  />
+                </div>
               </div>
             </div>
           )}
@@ -563,6 +618,6 @@ export function AddExpenseModal({
           </div>
         </form>
       </div>
-    </div>
+    </ModalDialog>
   );
 }

@@ -11,6 +11,8 @@ import {
   type ProfileUpdateInput,
   type RecurringExpense,
   type ReminderPreferences,
+  type SavedUpiPayee,
+  type UpiMerchantRule,
   type VaultData,
 } from './types/expense';
 import {
@@ -19,6 +21,8 @@ import {
   INITIAL_APPS,
   TODAY_DATE,
   createInitialVaultData,
+  getCurrentMonthStr,
+  getTodayDateStr,
   mergeMissingApps,
 } from './data/seedData';
 import {
@@ -61,6 +65,10 @@ import {
   shouldForceGmailConsent,
 } from './utils/vaultSync';
 import {
+  applyMerchantRules,
+  isDuplicateExpense,
+} from './utils/upiHelpers';
+import {
   buildExpenseFromRecurring,
   computeRecurringSummary,
 } from './utils/recurring';
@@ -91,6 +99,7 @@ import { AppInsightsView } from './components/AppInsightsView';
 import { TransactionsView } from './components/TransactionsView';
 import { AppsAndSecurityView } from './components/AppsAndSecurityView';
 import { ProfileView } from './components/ProfileView';
+import { UpiHubView } from './components/UpiHubView';
 import { AddExpenseModal } from './components/AddExpenseModal';
 import { EditExpenseModal } from './components/EditExpenseModal';
 import { PermissionConsentModal } from './components/PermissionConsentModal';
@@ -110,6 +119,7 @@ const LAST_GOOGLE_UID_KEY = 'spendvault_last_google_uid';
 
 const SECTION_TITLES: Record<NavSection, string> = {
   overview: 'Overview',
+  upi: 'UPI Hub',
   insights: 'App Insights',
   transactions: 'Transactions',
   security: 'Apps & Sync',
@@ -137,7 +147,7 @@ export default function App() {
   const [isMobileNavOpen, setIsMobileNavOpen] = useState<boolean>(false);
 
   const [isAddExpenseOpen, setIsAddExpenseOpen] = useState<boolean>(false);
-  const [addExpensePreset, setAddExpensePreset] = useState<'default' | 'irctc'>('default');
+  const [addExpensePreset, setAddExpensePreset] = useState<'default' | 'irctc' | 'upi'>('default');
   const [editingExpense, setEditingExpense] = useState<ExpenseEntry | null>(null);
   const [showNightlyCheckIn, setShowNightlyCheckIn] = useState<boolean>(false);
   const [pendingConsentApp, setPendingConsentApp] =
@@ -183,6 +193,8 @@ export default function App() {
   const [cloudSyncStatus, setCloudSyncStatus] = useState<string | null>(null);
   const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | null>(null);
   const [isCloudBusy, setIsCloudBusy] = useState<boolean>(false);
+  const [isCheckingCloudVault, setIsCheckingCloudVault] = useState<boolean>(false);
+  const [hasCloudCheckError, setHasCloudCheckError] = useState<boolean>(false);
   const [pendingCloudRecord, setPendingCloudRecord] =
     useState<CloudVaultRecord | null>(null);
   const [cloudBannerPassphrase, setCloudBannerPassphrase] = useState<string>('');
@@ -332,8 +344,11 @@ export default function App() {
   );
 
   const reconcileWithCloudVault = useCallback(
-    async (user: User) => {
+    async (user: User): Promise<boolean> => {
       setIsCloudBusy(true);
+      setIsCheckingCloudVault(true);
+      setHasCloudCheckError(false);
+      let hasPendingLock = false;
       try {
         const lastUid = localStorage.getItem(LAST_GOOGLE_UID_KEY);
         const switchedAccount = isSwitchingGoogleAccount(lastUid, user.uid);
@@ -353,9 +368,9 @@ export default function App() {
           vaultRef.current = cleanVault;
           setActivePassphrase(DEFAULT_VAULT_PASSPHRASE);
           setIsLocked(false);
-          setSelectedMonth(CURRENT_MONTH);
+          setSelectedMonth(getCurrentMonthStr());
           setFilters({
-            month: CURRENT_MONTH,
+            month: getCurrentMonthStr(),
             search: '',
             mode: 'all',
             appId: 'all',
@@ -390,12 +405,14 @@ export default function App() {
               `Synced your cloud vault for ${user.email} automatically.`,
             );
           } else {
+            hasPendingLock = true;
             setPendingCloudRecord(record);
             setCloudSyncStatus(
               `Cloud vault found for ${user.email}. Enter your vault passphrase to open it on this browser.`,
             );
           }
         } else if (action === 'prompt_cloud_unlock' && record) {
+          hasPendingLock = true;
           setPendingCloudRecord(record);
           setCloudBannerError(null);
           setCloudSyncStatus(
@@ -422,10 +439,12 @@ export default function App() {
           );
         }
       } catch {
-        // Non-fatal: cloud check failed (e.g. offline); local vault still works
+        setHasCloudCheckError(true);
       } finally {
+        setIsCheckingCloudVault(false);
         setIsCloudBusy(false);
       }
+      return hasPendingLock;
     },
     [applyDecryptedVault, persistEncryptedVault],
   );
@@ -630,6 +649,7 @@ export default function App() {
       source: 'manual',
       notes: input.notes,
       groupSplit: input.groupSplit,
+      upiMeta: input.upiMeta,
     };
 
     updateVault((prev) => ({
@@ -857,7 +877,7 @@ export default function App() {
     }));
   };
 
-  const openAddExpenseModal = (preset: 'default' | 'irctc' = 'default') => {
+  const openAddExpenseModal = (preset: 'default' | 'irctc' | 'upi' = 'default') => {
     setAddExpensePreset(preset);
     setIsAddExpenseOpen(true);
   };
@@ -1368,11 +1388,11 @@ export default function App() {
       setShowRedirectFallback(false);
 
       reconciledUidRef.current = user.uid;
-      await reconcileWithCloudVault(user);
+      const hasPendingLock = await reconcileWithCloudVault(user);
 
       if (accessToken) {
         gmailMissingScopeRef.current = false;
-        if (vaultRef.current && !isLocked) {
+        if (!hasPendingLock && vaultRef.current && !isLocked) {
           await handleScanGmailReceipts(scanScope, user.email);
         }
       } else {
@@ -1479,23 +1499,47 @@ export default function App() {
     setShowHomeMenu(true);
   };
 
-  // Parse pasted payment receipts from any online payment app (GPay, PhonePe, Paytm, BHIM, CRED, UPI)
+  // Parse pasted payment receipts from any online payment app or bank debit SMS (with dedup + rules)
   const handleImportPaymentReceipts = (rawText: string) => {
-    const batch = parsePaymentAppReceiptBatch(rawText, selectedDate || TODAY_DATE);
+    const batch = parsePaymentAppReceiptBatch(
+      rawText,
+      selectedDate || getTodayDateStr(),
+    );
     if (batch.receipts.length === 0) {
       return {
         imported: 0,
         ignored: batch.ignoredCount,
+        duplicates: 0,
         totalScanned: batch.totalScanned,
       };
     }
 
     const nowIso = new Date().toISOString();
+    let importedCount = 0;
+    let duplicateCount = 0;
+
     updateVault((prev) => {
-      const matchedAppIds = new Set(batch.receipts.map((r) => r.appId));
+      const rules = prev.merchantRules ?? [];
+      const fresh: ExpenseEntry[] = [];
+      const running = [...prev.expenses];
+
+      for (const raw of batch.receipts) {
+        const enriched = applyMerchantRules(raw, rules);
+        if (isDuplicateExpense(enriched, running)) {
+          duplicateCount += 1;
+          continue;
+        }
+        fresh.push(enriched);
+        running.push(enriched);
+      }
+
+      importedCount = fresh.length;
+      if (fresh.length === 0) return prev;
+
+      const matchedAppIds = new Set(fresh.map((r) => r.appId));
       return {
         ...prev,
-        expenses: [...batch.receipts, ...prev.expenses],
+        expenses: [...fresh, ...prev.expenses],
         apps: prev.apps.map((app) =>
           matchedAppIds.has(app.id)
             ? {
@@ -1510,23 +1554,227 @@ export default function App() {
     });
 
     return {
-      imported: batch.receipts.length,
+      imported: importedCount,
       ignored: batch.ignoredCount,
+      duplicates: duplicateCount,
       totalScanned: batch.totalScanned,
     };
   };
 
-  // Import CSV Statement
+  // Import CSV Statement (with merchant rules + UTR/same-day dedup)
   const handleImportCsvText = (csvText: string): number => {
     const parsed = parseStatementCsv(csvText);
     if (parsed.length === 0) return 0;
 
+    let importedCount = 0;
+    const nowIso = new Date().toISOString();
+
+    updateVault((prev) => {
+      const rules = prev.merchantRules ?? [];
+      const fresh: ExpenseEntry[] = [];
+      const running = [...prev.expenses];
+
+      for (const raw of parsed) {
+        const enriched = applyMerchantRules(raw, rules);
+        if (isDuplicateExpense(enriched, running)) {
+          continue;
+        }
+        fresh.push(enriched);
+        running.push(enriched);
+      }
+
+      importedCount = fresh.length;
+      if (fresh.length === 0) return prev;
+
+      const matchedAppIds = new Set(fresh.map((r) => r.appId));
+      return {
+        ...prev,
+        expenses: [...fresh, ...prev.expenses],
+        apps: prev.apps.map((app) =>
+          matchedAppIds.has(app.id)
+            ? {
+                ...app,
+                isConnected: true,
+                connectedAt: app.connectedAt ?? nowIso,
+                lastSyncedAt: nowIso,
+              }
+            : app,
+        ),
+      };
+    });
+
+    return importedCount;
+  };
+
+  // UPI Hub handlers
+  const handleLogQuickUpi = (
+    input: ManualExpenseInput,
+    savePayee?: Omit<SavedUpiPayee, 'id'>,
+  ) => {
+    const nowIso = new Date().toISOString();
+    const newEntry: ExpenseEntry = {
+      id: `upi-${Date.now()}`,
+      merchant: input.merchant.trim(),
+      amount: Math.round(Number(input.amount)),
+      date: input.date,
+      time: input.time,
+      mode: input.mode,
+      category: input.category,
+      appId: input.appId,
+      source: 'manual',
+      notes: input.notes,
+      upiMeta: input.upiMeta,
+    };
+
+    updateVault((prev) => {
+      const existingPayees = prev.savedPayees ?? [];
+      let nextPayees = existingPayees;
+      if (savePayee) {
+        const existingIdx = existingPayees.findIndex(
+          (p) =>
+            (savePayee.vpa && p.vpa?.toLowerCase() === savePayee.vpa.toLowerCase()) ||
+            p.name.toLowerCase() === savePayee.name.toLowerCase(),
+        );
+        if (existingIdx >= 0) {
+          nextPayees = existingPayees.map((p, idx) =>
+            idx === existingIdx
+              ? {
+                  ...p,
+                  ...savePayee,
+                  lastPaidAt: nowIso,
+                  payCount: (p.payCount ?? 1) + 1,
+                }
+              : p,
+          );
+        } else {
+          nextPayees = [
+            {
+              ...savePayee,
+              id: `payee-${Date.now()}`,
+              lastPaidAt: nowIso,
+              payCount: 1,
+            },
+            ...existingPayees,
+          ];
+        }
+      }
+
+      return {
+        ...prev,
+        expenses: [newEntry, ...prev.expenses],
+        savedPayees: nextPayees,
+        apps: prev.apps.map((app) =>
+          app.id === 'upi_payment'
+            ? {
+                ...app,
+                isConnected: true,
+                connectedAt: app.connectedAt ?? nowIso,
+                lastSyncedAt: nowIso,
+              }
+            : app,
+        ),
+      };
+    });
+
+    const entryMonth = input.date.slice(0, 7);
+    if (entryMonth !== selectedMonth && selectedMonth !== 'all') {
+      setSelectedMonth(entryMonth);
+      setFilters((prev) => ({ ...prev, month: entryMonth }));
+    }
+    setSelectedDate(input.date);
+  };
+
+  const handleBatchImportUpiEntries = (
+    entries: ExpenseEntry[],
+    newRules: Array<Omit<UpiMerchantRule, 'id'>>,
+  ): { imported: number; duplicates: number } => {
+    const nowIso = new Date().toISOString();
+    let importedCount = 0;
+    let duplicateCount = 0;
+
+    updateVault((prev) => {
+      const existingRules = prev.merchantRules ?? [];
+      const mergedRules = [...existingRules];
+      for (const nr of newRules) {
+        const exists = mergedRules.some(
+          (r) => r.matchPattern.toLowerCase() === nr.matchPattern.toLowerCase(),
+        );
+        if (!exists) {
+          mergedRules.unshift({
+            ...nr,
+            id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          });
+        }
+      }
+
+      const fresh: ExpenseEntry[] = [];
+      const running = [...prev.expenses];
+      for (const entry of entries) {
+        if (isDuplicateExpense(entry, running)) {
+          duplicateCount += 1;
+          continue;
+        }
+        fresh.push(entry);
+        running.push(entry);
+      }
+
+      importedCount = fresh.length;
+      if (fresh.length === 0 && mergedRules.length === existingRules.length) {
+        return prev;
+      }
+
+      const matchedAppIds = new Set(fresh.map((r) => r.appId));
+      return {
+        ...prev,
+        expenses: [...fresh, ...prev.expenses],
+        merchantRules: mergedRules,
+        apps: prev.apps.map((app) =>
+          matchedAppIds.has(app.id)
+            ? {
+                ...app,
+                isConnected: true,
+                connectedAt: app.connectedAt ?? nowIso,
+                lastSyncedAt: nowIso,
+              }
+            : app,
+        ),
+      };
+    });
+
+    return { imported: importedCount, duplicates: duplicateCount };
+  };
+
+  const handleDeleteSavedPayee = (id: string) => {
     updateVault((prev) => ({
       ...prev,
-      expenses: [...parsed, ...prev.expenses],
+      savedPayees: (prev.savedPayees ?? []).filter((p) => p.id !== id),
     }));
+  };
 
-    return parsed.length;
+  const handleAddMerchantRule = (rule: Omit<UpiMerchantRule, 'id'>) => {
+    updateVault((prev) => ({
+      ...prev,
+      merchantRules: [
+        { ...rule, id: `rule-${Date.now()}` },
+        ...(prev.merchantRules ?? []).filter(
+          (r) => r.matchPattern.toLowerCase() !== rule.matchPattern.toLowerCase(),
+        ),
+      ],
+    }));
+  };
+
+  const handleDeleteMerchantRule = (id: string) => {
+    updateVault((prev) => ({
+      ...prev,
+      merchantRules: (prev.merchantRules ?? []).filter((r) => r.id !== id),
+    }));
+  };
+
+  const handleSaveGeminiApiKey = (key: string) => {
+    updateVault((prev) => ({
+      ...prev,
+      geminiApiKey: key || undefined,
+    }));
   };
 
   // Cloud Encrypted Sync (Push / Pull / Delete)
@@ -1771,6 +2019,33 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [vault, isLocked, nightlySummary, updateVault]);
 
+  // Handle Android PWA Web Share Target (?shared_text=... / ?shared_title=...)
+  const sharedHandledRef = useRef(false);
+  useEffect(() => {
+    if (sharedHandledRef.current || isBootstrapping || isLocked || !vault) return;
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const sharedText = [params.get('shared_title'), params.get('shared_text')]
+      .filter(Boolean)
+      .join('\n')
+      .trim();
+    if (!sharedText) return;
+
+    sharedHandledRef.current = true;
+    const res = handleImportPaymentReceipts(sharedText);
+    setShowHomeMenu(false);
+    setActiveSection('upi');
+    if (res.imported > 0) {
+      setAppSyncStatus({
+        type: 'success',
+        text: `Imported ${res.imported} shared UPI/bank transaction(s) directly into your encrypted vault.`,
+      });
+    }
+    const cleanUrl = `${window.location.pathname}${window.location.hash}`;
+    window.history.replaceState({}, '', cleanUrl);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isBootstrapping, isLocked, vault]);
+
   if (showHomeMenu) {
     return (
       <>
@@ -1780,6 +2055,8 @@ export default function App() {
           hasCloudCustomVault={Boolean(pendingCloudRecord)}
           isVaultUnlockedInSession={Boolean(vault) && !isLocked}
           isBootstrapping={isBootstrapping}
+          isCheckingCloudVault={isCheckingCloudVault}
+          hasCloudCheckError={hasCloudCheckError}
           isSigningInGoogle={isSigningInGoogle}
           isRedirectingGoogle={isRedirectingGoogle}
           showRedirectFallback={showRedirectFallback}
@@ -1788,6 +2065,9 @@ export default function App() {
           onGoogleRedirectSignIn={handleGoogleBasicRedirectSignIn}
           onCancelGoogleSignIn={handleCancelGoogleSignIn}
           onGoogleSignOut={handleGoogleSignOut}
+          onRetryCloudCheck={async () => {
+            if (googleUser) await reconcileWithCloudVault(googleUser);
+          }}
           onCreateGmailInsidePassword={handleCreateGmailInsidePassword}
           onUnlockWithGmailPassword={handleUnlockWithGmailPassword}
           onUnlockWithVaultKey={handleUnlockWithVaultKey}
@@ -2126,6 +2406,30 @@ export default function App() {
               onEditExpense={(item) => setEditingExpense(item)}
               onFilterByApp={(appId) => {
                 setFilters((prev) => ({ ...prev, appId, month: selectedMonth }));
+                setActiveSection('transactions');
+              }}
+            />
+          )}
+
+          {activeSection === 'upi' && (
+            <UpiHubView
+              expenses={vault.expenses}
+              selectedMonth={selectedMonth}
+              savedPayees={vault.savedPayees ?? []}
+              merchantRules={vault.merchantRules ?? []}
+              geminiApiKey={vault.geminiApiKey ?? ''}
+              onLogQuickUpi={handleLogQuickUpi}
+              onBatchImportEntries={handleBatchImportUpiEntries}
+              onDeleteSavedPayee={handleDeleteSavedPayee}
+              onAddMerchantRule={handleAddMerchantRule}
+              onDeleteMerchantRule={handleDeleteMerchantRule}
+              onSaveGeminiApiKey={handleSaveGeminiApiKey}
+              onFilterUpiLedger={() => {
+                setFilters((prev) => ({
+                  ...prev,
+                  appId: 'upi_payment',
+                  month: selectedMonth,
+                }));
                 setActiveSection('transactions');
               }}
             />

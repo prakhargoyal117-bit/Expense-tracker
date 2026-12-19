@@ -88,6 +88,32 @@ export interface ProfileUpdateInput {
   avatarColor: string;
 }
 
+export interface UpiMetadata {
+  upiApp?: string;
+  vpa?: string;
+  utr?: string;
+  payeeRaw?: string;
+}
+
+export interface SavedUpiPayee {
+  id: string;
+  name: string;
+  vpa?: string;
+  category: ExpenseCategory;
+  defaultAmount?: number;
+  preferredApp?: string;
+  lastPaidAt?: string | null;
+  payCount?: number;
+}
+
+export interface UpiMerchantRule {
+  id: string;
+  matchPattern: string;
+  displayName: string;
+  category: ExpenseCategory;
+  appId?: AppId;
+}
+
 export interface ExpenseEntry {
   id: string;
   merchant: string;
@@ -100,6 +126,7 @@ export interface ExpenseEntry {
   source: 'app_sync' | 'manual';
   notes?: string;
   groupSplit?: GroupOrderSplit;
+  upiMeta?: UpiMetadata;
 }
 
 export interface VaultData {
@@ -112,6 +139,9 @@ export interface VaultData {
   avatarColor?: string;
   recurringExpenses?: RecurringExpense[];
   reminderSettings?: ReminderPreferences;
+  savedPayees?: SavedUpiPayee[];
+  merchantRules?: UpiMerchantRule[];
+  geminiApiKey?: string;
 }
 
 export interface EncryptedVaultEnvelope {
@@ -199,6 +229,7 @@ export interface ManualExpenseInput {
   appId: AppId;
   notes?: string;
   groupSplit?: GroupOrderSplit;
+  upiMeta?: UpiMetadata;
 }
 
 export interface ValidationErrors {

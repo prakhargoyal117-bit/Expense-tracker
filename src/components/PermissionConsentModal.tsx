@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Lock, ShieldCheck, X } from 'lucide-react';
 import type { ConnectedApp } from '../types/expense';
 import { AppBrandIcon } from './AppBrandIcon';
+import { ModalDialog } from './ModalDialog';
 
 interface PermissionConsentModalProps {
   app: ConnectedApp | null;
@@ -34,8 +35,6 @@ export function PermissionConsentModal({
     setConsentError(null);
   }, [app?.id, defaultAccountHandle]);
 
-  if (!app) return null;
-
   const handleToggle = (scopeId: string) => {
     setCheckedScopes((prev) => ({ ...prev, [scopeId]: !prev[scopeId] }));
     setConsentError(null);
@@ -43,6 +42,7 @@ export function PermissionConsentModal({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (!app) return;
     if (!accountHandle.trim()) {
       setConsentError('Enter the account email or phone linked to this app.');
       return;
@@ -66,16 +66,14 @@ export function PermissionConsentModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50"
-      role="presentation"
+    <ModalDialog
+      isOpen={Boolean(app)}
+      onClose={onClose}
+      ariaLabelledBy="consent-modal-title"
+      maxWidthClass="w-full max-w-lg"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="consent-modal-title"
-        className="w-full max-w-lg bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden"
-      >
+      {app && (
+      <div className="w-full bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <AppBrandIcon appId={app.id} size="md" />
@@ -181,6 +179,7 @@ export function PermissionConsentModal({
           </div>
         </form>
       </div>
-    </div>
+      )}
+    </ModalDialog>
   );
 }

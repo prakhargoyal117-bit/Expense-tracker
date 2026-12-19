@@ -1,6 +1,7 @@
 import { useState, type ChangeEvent, type FormEvent } from 'react';
 import { KeyRound, ShieldCheck, Upload, X } from 'lucide-react';
 import type { EncryptedVaultEnvelope } from '../types/expense';
+import { ModalDialog } from './ModalDialog';
 
 export interface NewPersonalVaultInput {
   studentName: string;
@@ -47,8 +48,6 @@ export function CreateVaultModal({
   const [importPassphrase, setImportPassphrase] = useState('');
   const [importError, setImportError] = useState<string | null>(null);
   const [isImporting, setIsImporting] = useState(false);
-
-  if (!isOpen) return null;
 
   const handleCreateSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -151,16 +150,13 @@ export function CreateVaultModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50"
-      role="presentation"
+    <ModalDialog
+      isOpen={isOpen}
+      onClose={onClose}
+      ariaLabelledBy="vault-wizard-title"
+      maxWidthClass="w-full max-w-lg"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="vault-wizard-title"
-        className="w-full max-w-lg bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden"
-      >
+      <div className="w-full bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
           <div>
             <h2
@@ -429,6 +425,6 @@ export function CreateVaultModal({
           </form>
         )}
       </div>
-    </div>
+    </ModalDialog>
   );
 }

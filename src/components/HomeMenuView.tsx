@@ -24,6 +24,8 @@ interface HomeMenuViewProps {
   hasCloudCustomVault: boolean;
   isVaultUnlockedInSession: boolean;
   isBootstrapping: boolean;
+  isCheckingCloudVault?: boolean;
+  hasCloudCheckError?: boolean;
   isSigningInGoogle: boolean;
   isRedirectingGoogle: boolean;
   showRedirectFallback: boolean;
@@ -32,6 +34,7 @@ interface HomeMenuViewProps {
   onGoogleRedirectSignIn: () => Promise<void>;
   onCancelGoogleSignIn: () => void;
   onGoogleSignOut: () => Promise<void>;
+  onRetryCloudCheck?: () => Promise<void>;
   onCreateGmailInsidePassword: (password: string) => Promise<boolean>;
   onUnlockWithGmailPassword: (password: string) => Promise<boolean>;
   onUnlockWithVaultKey: (vaultKey: string) => Promise<boolean>;
@@ -47,6 +50,8 @@ export function HomeMenuView({
   hasCloudCustomVault,
   isVaultUnlockedInSession,
   isBootstrapping,
+  isCheckingCloudVault = false,
+  hasCloudCheckError = false,
   isSigningInGoogle,
   isRedirectingGoogle,
   showRedirectFallback,
@@ -55,6 +60,7 @@ export function HomeMenuView({
   onGoogleRedirectSignIn,
   onCancelGoogleSignIn,
   onGoogleSignOut,
+  onRetryCloudCheck,
   onCreateGmailInsidePassword,
   onUnlockWithGmailPassword,
   onUnlockWithVaultKey,
@@ -68,6 +74,8 @@ export function HomeMenuView({
     hasLocalCustomKey,
     hasCloudCustomVault,
     isVaultUnlockedInSession,
+    isCheckingCloudVault,
+    hasCloudCheckError,
   });
 
   const [activeTab, setActiveTab] = useState<'gmail' | 'vault'>(
@@ -446,6 +454,41 @@ export function HomeMenuView({
                           <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
                           <span>Sign out</span>
                         </button>
+                      </div>
+                    )}
+
+                    {accessState.gmailStep === 'checking_cloud' && (
+                      <div className="py-4 space-y-3" aria-live="polite" data-testid="home-checking-cloud">
+                        <p className="text-xs text-[#1a1a1a]/70">
+                          Checking Firestore for your encrypted cloud vault...
+                        </p>
+                        <div className="h-10 w-full bg-[#f2efeb] rounded-xl animate-pulse" />
+                      </div>
+                    )}
+
+                    {accessState.gmailStep === 'cloud_error' && (
+                      <div className="space-y-3" data-testid="home-cloud-error">
+                        <p className="text-xs text-red-700 leading-relaxed">
+                          Could not check your cloud vault right now (offline or blocked by browser shields). Retry Cloud Check so you don&apos;t accidentally overwrite an existing vault, or continue offline locally.
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {onRetryCloudCheck && (
+                            <button
+                              type="button"
+                              onClick={() => void onRetryCloudCheck()}
+                              className="px-4 py-2.5 font-mono text-[11px] uppercase tracking-[0.08em] font-medium text-white bg-[#1a1a1a] hover:bg-[#0f766e] rounded-xl transition-colors"
+                            >
+                              Retry Cloud Check
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void onOpenLocalWorkspace()}
+                            className="px-4 py-2.5 font-mono text-[11px] uppercase tracking-[0.08em] font-medium text-[#1a1a1a] bg-[#f2efeb] hover:bg-[#e6e1da] rounded-xl transition-colors"
+                          >
+                            Open Offline Workspace
+                          </button>
+                        </div>
                       </div>
                     )}
 

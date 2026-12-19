@@ -5,6 +5,7 @@ import {
   Home,
   LayoutDashboard,
   ListOrdered,
+  QrCode,
   ShieldCheck,
   UserCircle2,
   X,
@@ -14,6 +15,7 @@ import { SpendVaultLogo } from './SpendVaultLogo';
 
 export type NavSection =
   | 'overview'
+  | 'upi'
   | 'insights'
   | 'transactions'
   | 'security'
@@ -40,6 +42,7 @@ const NAV_ITEMS: Array<{
   icon: typeof LayoutDashboard;
 }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'upi', label: 'UPI Hub', icon: QrCode },
   { id: 'insights', label: 'App Insights', icon: BarChart3 },
   { id: 'transactions', label: 'Transactions', icon: ListOrdered },
   { id: 'security', label: 'Apps & Sync', icon: ShieldCheck },
