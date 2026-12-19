@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { Bell, CloudDownload, KeyRound, Lock, Menu, Plus, PlusCircle } from 'lucide-react';
 import {
@@ -99,7 +99,9 @@ import { AppInsightsView } from './components/AppInsightsView';
 import { TransactionsView } from './components/TransactionsView';
 import { AppsAndSecurityView } from './components/AppsAndSecurityView';
 import { ProfileView } from './components/ProfileView';
-import { UpiHubView } from './components/UpiHubView';
+const UpiHubView = lazy(() =>
+  import('./components/UpiHubView').then((m) => ({ default: m.UpiHubView })),
+);
 import { AddExpenseModal } from './components/AddExpenseModal';
 import { EditExpenseModal } from './components/EditExpenseModal';
 import { PermissionConsentModal } from './components/PermissionConsentModal';
@@ -2412,27 +2414,35 @@ export default function App() {
           )}
 
           {activeSection === 'upi' && (
-            <UpiHubView
-              expenses={vault.expenses}
-              selectedMonth={selectedMonth}
-              savedPayees={vault.savedPayees ?? []}
-              merchantRules={vault.merchantRules ?? []}
-              geminiApiKey={vault.geminiApiKey ?? ''}
-              onLogQuickUpi={handleLogQuickUpi}
-              onBatchImportEntries={handleBatchImportUpiEntries}
-              onDeleteSavedPayee={handleDeleteSavedPayee}
-              onAddMerchantRule={handleAddMerchantRule}
-              onDeleteMerchantRule={handleDeleteMerchantRule}
-              onSaveGeminiApiKey={handleSaveGeminiApiKey}
-              onFilterUpiLedger={() => {
-                setFilters((prev) => ({
-                  ...prev,
-                  appId: 'upi_payment',
-                  month: selectedMonth,
-                }));
-                setActiveSection('transactions');
-              }}
-            />
+            <Suspense
+              fallback={
+                <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-xs text-slate-500">
+                  Loading UPI Hub...
+                </div>
+              }
+            >
+              <UpiHubView
+                expenses={vault.expenses}
+                selectedMonth={selectedMonth}
+                savedPayees={vault.savedPayees ?? []}
+                merchantRules={vault.merchantRules ?? []}
+                geminiApiKey={vault.geminiApiKey ?? ''}
+                onLogQuickUpi={handleLogQuickUpi}
+                onBatchImportEntries={handleBatchImportUpiEntries}
+                onDeleteSavedPayee={handleDeleteSavedPayee}
+                onAddMerchantRule={handleAddMerchantRule}
+                onDeleteMerchantRule={handleDeleteMerchantRule}
+                onSaveGeminiApiKey={handleSaveGeminiApiKey}
+                onFilterUpiLedger={() => {
+                  setFilters((prev) => ({
+                    ...prev,
+                    appId: 'upi_payment',
+                    month: selectedMonth,
+                  }));
+                  setActiveSection('transactions');
+                }}
+              />
+            </Suspense>
           )}
 
           {activeSection === 'insights' && (
